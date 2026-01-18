@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>Kaleidoscope App</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<style>
+/* 共通スタイル */
+html, body {
+  margin: 0; padding: 0; overflow: hidden;
+  background: #fff; width: 100%; height: 100%;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+
+/* 背面Canvas：爆発の残像用 */
+#openingCanvas {
+  position: fixed; inset: 0; z-index: 1;
+}
+
+/* タイトル・TAP演出 */
+#title {
+  position: fixed; top: 50%; left: 50%;
+  transform: translate(-50%, -50%);
+  display: flex; flex-direction: column; align-items: center;
+  pointer-events: none; z-index: 2002;
+}
+#title img {
+  width: 320px; max-width: 70vw; height: auto;
+  opacity: 0; transition: opacity 1s ease;
+}
+#tap {
+  margin-top: 15px; color: #333; font-size: 24px;
+  font-family: "Garamond", "Georgia", serif;
+  letter-spacing: 0.3em; opacity: 0;
+  transition: opacity 1s ease; cursor: pointer;
+  pointer-events: auto; padding: 10px 40px;
+}
+
+/* メイン画面 */
+#screen-main {
+  display: none; position: fixed; inset: 0; opacity: 0;
+  transition: opacity 1.5s ease, background-color 2.5s ease;
+  z-index: 10;
+}
+#mainCanvas { position: absolute; inset: 0; background: transparent; }
+
+#ui {
+  position: fixed; bottom: 0; left: 0; right: 0;
+  display: flex; justify-content: space-around; align-items: center;
+  background: rgba(255, 255, 255, 0.9);
+  backdrop-filter: blur(15px);
+  padding: 8px 0 calc(8px + env(safe-area-inset-bottom));
+  border-top: 1px solid rgba(0,0,0,0.1); z-index: 1000;
+}
+
+button, label {
+  background: none; border: none; cursor: pointer; display: flex; align-items: center; justify-content: center;
+  transition: all 0.2s ease; -webkit-tap-highlight-color: transparent; padding: 0;
+}
+
+.camera-icon { width: 42px; height: 42px; object-fit: contain; }
+.parts-icon { width: 35px; height: 35px; object-fit: contain; }
+
+.control-btn {
+  font-size: 10px; font-weight: 700; padding: 8px 12px; min-width: 85px;
+  border-radius: 20px; text-transform: uppercase; letter-spacing: 0.8px;
+  display: flex; gap: 4px;
+}
+.btn-inline-icon { width: 14px; height: 14px; object-fit: contain; }
+
+#modeBtn.auto { background: #000; color: #fff; border: 1.5px solid #000; }
+#modeBtn.auto .btn-inline-icon { filter: invert(1); }
+#modeBtn.gyro { background: #fff; color: #000; border: 1.5px solid #000; }
+#stopBtn { background: #fff; color: #000; border: 1.5px solid #000; }
+#stopBtn.active { background: #ff4d4d; color: #fff; border-color: #ff4d4d; }
+
+button:active, label:active { opacity: 0.6; transform: scale(0.95); }
+input[type=file]{ display:none; }
+</style>
+</head>
+<body>
+
+<canvas id="openingCanvas"></canvas>
+
+<div id="title">
+  <img id="logo" src="logo.png" alt="logo">
+  <div id="tap">TAP</div>
+</div>
+
+<div id="screen-main">
+  <canvas id="mainCanvas"></canvas>
+  <div id="ui">
+    <label>
+      <img src="camera.png" alt="写真選択" class="camera-icon">
+      <input type="file" id="imgInput" accept="image/*" multiple>
+    </label>
+    <button id="minus"><img src="4parts.png" alt="減らす" class="parts-icon"></button>
+    <button id="plus"><img src="8parts.png" alt="増やす" class="parts-icon"></button>
+    <button id="modeBtn" class="control-btn auto">
+      <img src="change.png" class="btn-inline-icon"><span>AUTO</span>
+    </button>
+    <button id="stopBtn" class="control-btn">STOP</button>
+  </div>
+</div>
+
+<script>
+/** 共通設定 **/
+const oCanvas = document.getElementById("openingCanvas");
+const oCtx = oCanvas.getContext("2d");
+const mCanvas = document.getElementById("mainCanvas");
+const mCtx = mCanvas.getContext("2d");
+const logo = document.getElementById("logo");
+const tapText = document.getElementById("tap");
+const screenMain = document.getElementById("screen-main");
+
+let w, h, baseScale = 1;
+function resize() {
+  w = oCanvas.width = mCanvas.width = window.innerWidth;
+  h = oCanvas.height = mCanvas.height = window.innerHeight;
+  baseScale = (Math.min(w, h) / 900) * 0.85;
+}
+resize();
+window.addEventListener("resize", resize);
+
+const colors = ["#8fd3de","#c9c9cf","#efe8e6","#e7a0b7","#9e2b5f","#d63a52","#e2c400","#2f8f46","#cfd8d9"];
+function adjustSaturation(hex, sat) {
+  if (!hex.startsWith("#")) return hex;
+  let r = parseInt(hex.slice(1, 3), 16) / 255, g = parseInt(hex.slice(3, 5), 16) / 255, b = parseInt(hex.slice(5, 7), 16) / 255;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b);
+  let h = 0, s = 0, l = (max + min) / 2, d = max - min;
+  if (d !== 0) {
+    s = d / (1 - Math.abs(2 * l - 1));
+    switch (max) {
+      case r: h = ((g - b) / d + (g < b ? 6 : 0)); break;
+      case g: h = ((b - r) / d + 2); break;
+      case b: h = ((r - g) / d + 4); break;
+    }
+    h /= 6;
+  }
+  s = Math.min(1, s * sat);
+  let r1, g1, b1;
+  if (s === 0) { r1 = g1 = b1 = l; }
+  else {
+    const q = l < 0.5 ? l * (1 + s) : l + s - l * s, p = 2 * l - q;
+    function hue2rgb(p, q, t) {
+      if (t < 0) t += 1; if (t > 1) t -= 1;
+      if (t < 1 / 6) return p + (q - p) * 6 * t; if (t < 1 / 2) return q;
+      if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6; return p;
+    }
+    r1 = hue2rgb(p, q, h + 1 / 3); g1 = hue2rgb(p, q, h); b1 = hue2rgb(p, q, h - 1 / 3);
+  }
+  const toHex = x => Math.round(Math.max(0, Math.min(1, x)) * 255).toString(16).padStart(2, "0");
+  return "#" + toHex(r1) + toHex(g1) + toHex(b1);
+}
+const colorsS = colors.map(c => adjustSaturation(c, 1.3));
+
+/** オープニング演出 **/
+const START = performance.now();
+const EXPLODE_TIME = 2500;
+let oAngle = 0, exploded = false, finalTransition = false;
+const fragments = [], floaters = [];
+const baseShapes = [];
+
+for (let i = 0; i < 80; i++) {
+  let s = Math.random() < 0.3 ? Math.random() * 10 + 8 : (Math.random() < 0.6 ? Math.random() * 14 + 12 : Math.random() * 30 + 20);
+  baseShapes.push({ r: Math.random() * 400, a: Math.random() * Math.PI * 2, s: s, n: [0,3,4,5][Math.floor(Math.random()*4)], c: colorsS[Math.floor(Math.random() * colorsS.length)] });
+}
+
+function drawShape(ctx, x, y, s, n) {
+  ctx.beginPath();
+  if (n === 0) ctx.arc(x, y, s, 0, Math.PI * 2);
+  else { for (let i = 0; i < n; i++) { const a = i * Math.PI * 2 / n; ctx.lineTo(x + Math.cos(a) * s, y + Math.sin(a) * s); } ctx.closePath(); }
+  ctx.fill();
+}
+
+function drawKaleido(ctx, alpha, scale, ang) {
+  const slices = 12, sliceAngle = Math.PI * 2 / slices;
+  ctx.save(); ctx.translate(w/2, h/2); ctx.scale(baseScale * scale, baseScale * scale); ctx.globalAlpha = alpha;
+  for (let i = 0; i < slices; i++) {
+    ctx.save(); ctx.rotate(i * sliceAngle + ang);
+    ctx.beginPath(); const edge = 450; ctx.moveTo(0, 0); ctx.lineTo(edge * Math.tan(sliceAngle / 2), -edge); ctx.lineTo(-edge * Math.tan(sliceAngle / 2), -edge); ctx.closePath(); ctx.clip();
+    if (i % 2 === 1) ctx.scale(-1, 1);
+    baseShapes.forEach(s => { ctx.fillStyle = s.c; drawShape(ctx, Math.cos(s.a) * s.r, Math.sin(s.a) * s.r, s.s, s.n); });
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+function loopOpening(t) {
+  oCtx.clearRect(0, 0, w, h);
+  const time = t - START;
+  if (!finalTransition) {
+    let rotationSpeed = time < 1000 ? 0.01 * (time / 1000) : (time < EXPLODE_TIME ? 0.01 + 0.18 * ((time - 1000) / 1500)**2 : 0.18);
+    oAngle += rotationSpeed;
+    if (time < EXPLODE_TIME) {
+      drawKaleido(oCtx, Math.min(time/1000, 1), 0.7 + 0.3 * Math.min(time/1000, 1), oAngle);
+    } else {
+      if (!exploded) {
+        baseShapes.forEach(s => {
+          for(let i=0; i<2; i++){
+            const a = Math.random()*Math.PI*2, v = Math.random()*8+6;
+            fragments.push({ x:w/2, y:h/2, vx:Math.cos(a)*v, vy:Math.sin(a)*v, g:0.15, life:1, s:s.s*0.8, n:s.n, c:s.c, float:Math.random()<0.3 });
+          }
+        });
+        exploded = true;
+      }
+      logo.style.opacity = Math.min((time - EXPLODE_TIME) / 1000, 1);
+      if (logo.style.opacity >= 1) tapText.style.opacity = Math.min((time - EXPLODE_TIME - 1000) / 800, 1);
+    }
+  }
+  fragments.forEach((f, i) => {
+    f.vy += f.g; f.x += f.vx; f.y += f.vy; f.life -= (finalTransition ? 0.015 : 0.02);
+    if (!finalTransition && f.float && f.life < 0.6) {
+      floaters.push({ x: f.x+(Math.random()-0.5)*w, y: f.y+(Math.random()-0.5)*h, vx:(Math.random()-0.5)*0.6, vy:(Math.random()-0.5)*0.4, s:f.s*0.6, n:f.n, c:f.c, p:Math.random()*Math.PI*2, targetAlpha: Math.random()<0.4?0.6:0.75, fadeIn:0 });
+      f.float = false;
+    }
+    if (f.life > 0) { oCtx.globalAlpha = f.life; oCtx.fillStyle = f.c; drawShape(oCtx, f.x, f.y, f.s, f.n); }
+    else fragments.splice(i, 1);
+  });
+  floaters.forEach(f => {
+    f.p += 0.01; f.x += f.vx; f.y += Math.sin(f.p) * 0.3;
+    if (f.fadeIn < 1) f.fadeIn += 0.02;
+    oCtx.globalAlpha = f.targetAlpha * f.fadeIn;
+    oCtx.fillStyle = adjustSaturation(f.c, 0.6); drawShape(oCtx, f.x, f.y, f.s, f.n);
+  });
+  requestAnimationFrame(loopOpening);
+}
+requestAnimationFrame(loopOpening);
+
+/** TAP遷移 **/
+tapText.onclick = () => {
+  if (tapText.style.opacity < 1 || finalTransition) return;
+  finalTransition = true;
+  floaters.length = 0; 
+  for (let i = 0; i < 220; i++) {
+    const angle = Math.random() * Math.PI * 2, speed = Math.random() * 22 + 4;
+    fragments.push({ x: w/2, y: h/2, vx: Math.cos(angle)*speed, vy: Math.sin(angle)*speed, g: 0.12, life: 1.8, s: Math.random()*28+5, n: [0,3,4,5][Math.floor(Math.random()*4)], c: colorsS[Math.floor(Math.random()*colorsS.length)], float: false });
+  }
+  logo.style.opacity = 0; tapText.style.opacity = 0;
+  screenMain.style.display = "block";
+  setTimeout(() => { screenMain.style.opacity = 1; }, 50);
+};
+
+/** メイン万華鏡ロジック **/
+const imgInput = document.getElementById("imgInput");
+const modeBtn = document.getElementById("modeBtn");
+const stopBtn = document.getElementById("stopBtn");
+let images = [], imgIndex = 0, img = null, slices = 12, mode = 'auto', isStopped = false;
+let mAngle = 0, offsetX = 0, offsetY = 0, lastBeta = null, lastGamma = null;
+let lastTime = performance.now();
+let autoPhase = 0;
+
+// 色抽出用
+const colorCanvas = document.createElement("canvas");
+const cCtx = colorCanvas.getContext("2d", { willReadFrequently: true });
+let extractedColors = ["rgba(255,255,255,0.5)"];
+let colorTimer = 0;
+
+// 衝撃検知用
+let lastShakeTime = 0;
+
+function updateModeUI() {
+  modeBtn.innerHTML = `<img src="change.png" class="btn-inline-icon"><span>${mode.toUpperCase()}</span>`;
+  modeBtn.className = "control-btn " + mode;
+}
+
+function extractColorsFromImage(image) {
+  if(!image) return;
+  colorCanvas.width = 50; colorCanvas.height = 50;
+  cCtx.drawImage(image, 0, 0, 50, 50);
+  const data = cCtx.getImageData(5, 5, 40, 40).data;
+  const newColors = [];
+  for (let i = 0; i < data.length; i += 64) { 
+    const r = data[i], g = data[i+1], b = data[i+2];
+    newColors.push(`rgba(${r},${g},${b}, 0.4)`);
+  }
+  extractedColors = newColors.length > 0 ? newColors : ["rgba(255,255,255,0.5)"];
+  // 切り替わりを強調するために即座に一色反映
+  screenMain.style.backgroundColor = extractedColors[Math.floor(Math.random() * extractedColors.length)];
+}
+
+function nextImage() {
+  if (images.length <= 1) return;
+  imgIndex = (imgIndex + 1) % images.length;
+  img = images[imgIndex];
+  extractColorsFromImage(img);
+}
+
+modeBtn.onclick = function() {
+  if (mode === 'auto') {
+    if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
+      DeviceOrientationEvent.requestPermission().then(p => { if(p==="granted"){ mode='gyro'; updateModeUI(); }}).catch(console.error);
+    } else { mode = 'gyro'; updateModeUI(); }
+  } else { mode = 'auto'; updateModeUI(); }
+};
+
+stopBtn.onclick = () => {
+  isStopped = !isStopped;
+  stopBtn.innerText = isStopped ? "PLAY" : "STOP";
+  stopBtn.classList.toggle("active", isStopped);
+  if (!isStopped) lastTime = performance.now();
+};
+
+document.getElementById("plus").onclick = () => slices = Math.min(36, slices + 2);
+document.getElementById("minus").onclick = () => slices = Math.max(4, slices - 2);
+
+imgInput.onchange = e => {
+  images = [...e.target.files].map(f => { 
+    const im = new Image(); 
+    im.src = URL.createObjectURL(f); 
+    return im; 
+  });
+  if (images.length > 0) {
+    images[0].onload = () => { 
+      img = images[0]; 
+      imgIndex = 0;
+      extractColorsFromImage(img);
+    };
+  }
+};
+
+window.addEventListener("deviceorientation", e => {
+  if (mode !== 'gyro' || isStopped) return;
+  if (lastBeta === null) { lastBeta = e.beta; lastGamma = e.gamma; return; }
+  const db = e.beta - lastBeta; const dg = e.gamma - lastGamma;
+  lastBeta = e.beta; lastGamma = e.gamma;
+  mAngle += dg * 0.002; offsetX += dg * 4; offsetY += db * 4;
+});
+
+// 衝撃（シェイク）イベント
+window.addEventListener("devicemotion", e => {
+  const acc = e.acceleration;
+  if (!acc || images.length <= 1) return;
+
+  // 3軸の加速度の合計で衝撃を判定
+  const totalAcc = Math.abs(acc.x) + Math.abs(acc.y) + Math.abs(acc.z);
+  const now = Date.now();
+
+  // しきい値25（好みに合わせて調整可）、前回検知から500ms経過していること
+  if (totalAcc > 25 && (now - lastShakeTime > 500)) {
+    lastShakeTime = now;
+    nextImage();
+  }
+});
+
+function drawMain() {
+  const currentTime = performance.now();
+  const deltaTime = (currentTime - lastTime) * 0.001;
+  lastTime = currentTime;
+
+  requestAnimationFrame(drawMain);
+  if (!img || screenMain.style.display === "none") return;
+
+  if (!isStopped) {
+    colorTimer += deltaTime;
+    if (colorTimer >= 2.0) { 
+      colorTimer = 0;
+      const nextCol = extractedColors[Math.floor(Math.random() * extractedColors.length)];
+      screenMain.style.backgroundColor = nextCol;
+    }
+
+    if (mode === 'auto') {
+      autoPhase += deltaTime;
+      mAngle += 0.002; 
+      offsetX = Math.sin(autoPhase * 0.5) * 100; 
+      offsetY = Math.cos(autoPhase * 0.7) * 80;
+    }
+  }
+
+  const cx = w/2, cy = h/2, theta = Math.PI*2/slices, r = Math.min(w,h)*0.46;
+  mCtx.clearRect(0, 0, w, h);
+  mCtx.save(); mCtx.translate(cx, cy);
+  mCtx.beginPath(); mCtx.arc(0, 0, r, 0, Math.PI * 2); mCtx.clip();
+  
+  const base = Math.max(r*2/img.width, r*2/img.height);
+  const iw = img.width*base, ih = img.height*base;
+  
+  for (let i = 0; i < slices; i++) {
+    mCtx.save(); mCtx.rotate(i * theta + mAngle);
+    mCtx.beginPath(); mCtx.moveTo(0,0); mCtx.lineTo(r, -Math.tan(theta/2)*r); mCtx.lineTo(r, Math.tan(theta/2)*r); mCtx.closePath(); mCtx.clip();
+    if (i % 2) mCtx.scale(1, -1);
+    for (let x = -2; x <= 2; x++) {
+      for (let y = -2; y <= 2; y++) {
+        mCtx.drawImage(img, -iw/2 + offsetX + x*iw, -ih/2 + offsetY + y*ih, iw, ih);
+      }
+    }
+    mCtx.restore();
+  }
+  mCtx.restore();
+}
+drawMain();
+</script>
+</body>
+</html>
